@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>إعداد البرنامج لأول مرة</title>
+<style>
+  body { font-family: "Segoe UI", Tahoma, sans-serif; background: #f2f4f7; margin: 0; display: flex; align-items: center; justify-content: center; height: 100vh; }
+  form { background: #fff; padding: 32px 36px; border-radius: 8px; box-shadow: 0 2px 12px rgba(0,0,0,.08); width: 360px; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  p { color: #555; font-size: 14px; margin: 0 0 20px; }
+  label { display: block; font-size: 14px; margin: 12px 0 4px; }
+  input { width: 100%; box-sizing: border-box; padding: 9px 10px; font-size: 15px; border: 1px solid #c8ccd2; border-radius: 4px; }
+  button { margin-top: 20px; width: 100%; padding: 10px; font-size: 15px; background: #2a6db0; color: #fff; border: 0; border-radius: 4px; cursor: pointer; }
+  button:disabled { opacity: .6; }
+  #error { color: #b42318; font-size: 14px; min-height: 20px; margin-top: 12px; }
+</style>
+</head>
+<body>
+<form id="setup">
+  <h1>إعداد البرنامج لأول مرة</h1>
+  <p>اختر كلمة سر جديدة لحساب المدير (admin). ستستخدمها لتسجيل الدخول.</p>
+  <label for="password">كلمة السر الجديدة</label>
+  <input id="password" type="password" autocomplete="new-password" required>
+  <label for="confirm">تأكيد كلمة السر</label>
+  <input id="confirm" type="password" autocomplete="new-password" required>
+  <button id="save" type="submit">حفظ ومتابعة</button>
+  <div id="error" role="alert"></div>
+</form>
+<script>
+  const osposUrl = __OSPOS_URL__;
+  document.getElementById("setup").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = document.getElementById("save");
+    const error = document.getElementById("error");
+    button.disabled = true;
+    error.textContent = "";
+    const result = await window.pywebview.api.set_admin_password(
+      document.getElementById("password").value,
+      document.getElementById("confirm").value
+    );
+    if (result.ok) {
+      window.location.href = osposUrl;
+      return;
+    }
+    error.textContent = result.error;
+    button.disabled = false;
+  });
+</script>
+</body>
+</html>
