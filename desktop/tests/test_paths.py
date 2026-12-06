@@ -21,3 +21,16 @@ def test_ensure_data_dirs_works_with_arabic_and_spaces(tmp_path: Path) -> None:
 
 def test_is_writable_true_for_temp_dir(tmp_path: Path) -> None:
     assert AppPaths.from_root(tmp_path).is_writable()
+
+
+def test_ensure_data_dirs_seeds_missing_writable_files_from_shipped_template(tmp_path: Path) -> None:
+    paths = AppPaths.from_root(tmp_path)
+    template = tmp_path / "ospos" / "writable" / "uploads"
+    template.mkdir(parents=True)
+    (template / "importCustomers.csv").write_text("first_name,last_name", encoding="utf-8")
+    (template / "index.html").write_text("shipped", encoding="utf-8")
+    (paths.writable / "uploads").mkdir(parents=True)
+    (paths.writable / "uploads" / "index.html").write_text("customer", encoding="utf-8")
+    paths.ensure_data_dirs()
+    assert (paths.writable / "uploads" / "importCustomers.csv").read_text(encoding="utf-8") == "first_name,last_name"
+    assert (paths.writable / "uploads" / "index.html").read_text(encoding="utf-8") == "customer"

@@ -27,6 +27,7 @@ REQUIRED_PATHS = (
     "ospos/app/Config/Paths.php",
     "ospos/public/index.php",
     "ospos/vendor/autoload.php",
+    "ospos/writable/uploads/importCustomers.csv",
 )
 FORBIDDEN_PATHS = ("data", "ospos/.env")
 
@@ -64,6 +65,8 @@ def run_pyinstaller(work_dir: Path) -> Path:
 
 
 def assemble(launcher_dir: Path, runtime: Path, ospos: Path, bundle: Path) -> None:
+    if (bundle / "data").exists():
+        raise LayoutError(f"{bundle / 'data'} holds user data; move it out before rebuilding")
     if bundle.exists():
         shutil.rmtree(bundle)
     shutil.copytree(launcher_dir, bundle)

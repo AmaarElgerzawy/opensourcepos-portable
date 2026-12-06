@@ -1,4 +1,5 @@
 import os
+import shutil
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ class AppPaths:
     ospos: Path
     ospos_public: Path
     env_file: Path
+    writable_template: Path
     data: Path
     mysql_data: Path
     writable: Path
@@ -45,6 +47,7 @@ class AppPaths:
             ospos=ospos,
             ospos_public=ospos / "public",
             env_file=ospos / ".env",
+            writable_template=ospos / "writable",
             data=data,
             mysql_data=data / "mysql",
             writable=data / "writable",
@@ -60,6 +63,18 @@ class AppPaths:
             (self.writable / sub).mkdir(parents=True, exist_ok=True)
         for directory in (self.uploads / "item_pics", self.backups, self.logs):
             directory.mkdir(parents=True, exist_ok=True)
+        self._seed_writable()
+
+    def _seed_writable(self) -> None:
+        if not self.writable_template.is_dir():
+            return
+        for item in self.writable_template.rglob("*"):
+            destination = self.writable / item.relative_to(self.writable_template)
+            if item.is_dir():
+                destination.mkdir(parents=True, exist_ok=True)
+            elif not destination.exists():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, destination)
 
     def is_writable(self) -> bool:
         try:

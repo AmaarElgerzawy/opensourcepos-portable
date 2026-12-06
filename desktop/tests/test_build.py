@@ -43,3 +43,18 @@ def test_assert_layout_rejects_unpatched_paths(tmp_path: Path) -> None:
     (root / "ospos" / "app" / "Config" / "Paths.php").write_text("'/../../writable'", encoding="utf-8")
     with pytest.raises(LayoutError, match="Paths.php"):
         assert_layout(root)
+
+
+def test_layout_requires_shipped_writable_template() -> None:
+    assert "ospos/writable/uploads/importCustomers.csv" in REQUIRED_PATHS
+
+
+def test_assemble_refuses_to_delete_a_bundle_holding_user_data(tmp_path: Path) -> None:
+    from build import assemble
+
+    bundle = tmp_path / "OSPOS-Portable"
+    (bundle / "data").mkdir(parents=True)
+    (bundle / "data" / "secrets.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(LayoutError):
+        assemble(tmp_path / "l", tmp_path / "r", tmp_path / "o", bundle)
+    assert (bundle / "data" / "secrets.json").exists()

@@ -11,7 +11,7 @@ from fetch_runtimes import DESKTOP_DIR, fetch_composer
 
 PATHS_ORIGINAL = "public string $writableDirectory = __DIR__ . '/../../writable';"
 PATHS_PATCHED = "public string $writableDirectory = __DIR__ . '/../../../data/writable';"
-SHIPPED_DIRS = ("app", "public", "vendor")
+SHIPPED_DIRS = ("app", "public", "vendor", "writable")
 SHIPPED_FILES = ("spark", "preload.php", "LICENSE")
 
 
