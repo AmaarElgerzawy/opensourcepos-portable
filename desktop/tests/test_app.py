@@ -249,3 +249,18 @@ def test_backup_menu_refuses_while_another_operation_runs(paths: AppPaths, monke
         app.restore_from_menu(NoDialogWindow(), running)
         app.export_from_menu(NoDialogWindow(), running)
     assert shown == [messages.OPERATION_BUSY, messages.OPERATION_BUSY]
+
+
+def test_fallback_uploads_are_synced_into_data_before_close_backup(paths: AppPaths) -> None:
+    rec = Recorder()
+    deps = _deps(rec, initialized=True)
+    deps.ensure_uploads_link = lambda public, uploads: False
+    running = app.startup(paths, None, APP_VERSION, deps)
+    assert running.uploads_linked is False
+    picture = paths.ospos_public / "uploads" / "item_pics" / "new.png"
+    picture.parent.mkdir(parents=True)
+    picture.write_bytes(b"pic")
+    seen: list[bool] = []
+    deps.auto_backup = lambda db, p, reason: seen.append((paths.uploads / "item_pics" / "new.png").exists())
+    app.shutdown(running, deps)
+    assert seen == [True]

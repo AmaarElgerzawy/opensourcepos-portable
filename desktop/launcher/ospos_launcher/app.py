@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import shutil
 import threading
 import webbrowser
 from collections.abc import Callable
@@ -15,7 +16,7 @@ from ospos_launcher.envfile import render_env, write_env
 from ospos_launcher.firstrun import SetupApi, apply_defaults, is_first_run_pending, render_setup_page
 from ospos_launcher.mariadb import MariaDb
 from ospos_launcher.paths import AppPaths, resolve_root
-from ospos_launcher.php import PhpServer, ensure_uploads_link
+from ospos_launcher.php import PhpServer, ensure_uploads_link, mirror_newer
 from ospos_launcher.ports import pick_port
 from ospos_launcher.printing import PrintApi, install_print_override, render_print_settings_page
 from ospos_launcher.state import DesktopSettings, Secrets, write_json_atomic
@@ -55,6 +56,7 @@ class Running:
     secrets: Secrets
     app_version: str
     first_run: bool
+    uploads_linked: bool = True
     url: str = field(init=False)
     lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
@@ -100,8 +102,9 @@ def startup(paths: AppPaths, job: Any, app_version: str, deps: Deps | None = Non
 
         php.port = deps.pick_port(DEFAULT_PHP_PORT)
         deps.write_env(paths.env_file, render_env(db.port, php.port, secrets))
-        if not deps.ensure_uploads_link(paths.ospos_public, paths.uploads):
-            log.warning("uploads junction unavailable, using a plain folder at %s", paths.ospos_public / "uploads")
+        uploads_linked = deps.ensure_uploads_link(paths.ospos_public, paths.uploads)
+        if not uploads_linked:
+            log.warning("uploads junction unavailable, syncing %s with data", paths.ospos_public / "uploads")
         php.migrate()
         if fresh:
             deps.apply_defaults(db)
@@ -112,7 +115,19 @@ def startup(paths: AppPaths, job: Any, app_version: str, deps: Deps | None = Non
         db.shutdown()
         raise
     write_json_atomic(paths.data / VERSION_FILE, _versions(app_version, db_version))
-    return Running(paths, db, php, secrets, app_version, is_first_run_pending(paths))
+    return Running(paths, db, php, secrets, app_version, is_first_run_pending(paths), uploads_linked)
+
+
+def sync_uploads_to_data(running: Running) -> None:
+    if not running.uploads_linked:
+        mirror_newer(running.paths.ospos_public / "uploads", running.paths.uploads)
+
+
+def sync_uploads_from_data(running: Running) -> None:
+    if not running.uploads_linked:
+        public_uploads = running.paths.ospos_public / "uploads"
+        shutil.rmtree(public_uploads, ignore_errors=True)
+        shutil.copytree(running.paths.uploads, public_uploads)
 
 
 def shutdown(running: Running, deps: Deps | None = None) -> None:
@@ -123,6 +138,7 @@ def shutdown(running: Running, deps: Deps | None = None) -> None:
         except Exception:
             log.exception("stopping php failed")
         try:
+            sync_uploads_to_data(running)
             deps.auto_backup(running.db, running.paths, "close")
         except Exception:
             log.exception("automatic backup on close failed")
@@ -172,6 +188,7 @@ def export_from_menu(window: Any, running: Running) -> None:
         return
     target = Path(selection if isinstance(selection, str) else selection[0])
     try:
+        sync_uploads_to_data(running)
         export_backup(running.db, running.paths, target, running.app_version)
     except Exception:
         log.exception("backup export failed")
@@ -196,7 +213,9 @@ def restore_from_menu(window: Any, running: Running) -> None:
     if not window.create_confirmation_dialog(messages.RESTORE_TITLE, messages.RESTORE_WARNING):
         return
     try:
+        sync_uploads_to_data(running)
         restore_backup(running.db, running.php, running.paths, source)
+        sync_uploads_from_data(running)
     except Exception:
         log.exception("backup restore failed")
         message_box(messages.RESTORE_FAILED)

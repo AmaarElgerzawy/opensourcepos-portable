@@ -4,6 +4,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 from ospos_launcher.paths import AppPaths
@@ -28,33 +29,70 @@ def is_junction(path: Path) -> bool:
     return path.is_junction()
 
 
-def _merge_into(source: Path, target: Path) -> None:
-    target.mkdir(parents=True, exist_ok=True)
-    for item in source.iterdir():
-        destination = target / item.name
+def _same_path(first: str | Path, second: str | Path) -> bool:
+    def normalize(value: str | Path) -> str:
+        text = str(value)
+        for prefix in (r"\\?" + "\\", r"\??" + "\\"):
+            if text.startswith(prefix):
+                text = text[len(prefix):]
+        return os.path.normcase(os.path.abspath(text))
+
+    return normalize(first) == normalize(second)
+
+
+def _copy_missing(source: Path, target: Path) -> None:
+    for item in source.rglob("*"):
+        destination = target / item.relative_to(source)
         if item.is_dir():
-            _merge_into(item, destination)
+            destination.mkdir(parents=True, exist_ok=True)
         elif not destination.exists():
-            shutil.move(str(item), str(destination))
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, destination)
 
 
-def ensure_uploads_link(public_dir: Path, data_uploads: Path) -> bool:
+def mirror_newer(source: Path, target: Path) -> None:
+    for item in source.rglob("*"):
+        destination = target / item.relative_to(source)
+        if item.is_dir():
+            destination.mkdir(parents=True, exist_ok=True)
+        elif not destination.exists() or item.stat().st_mtime > destination.stat().st_mtime:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, destination)
+
+
+def make_junction(link: Path, target: Path) -> bool:
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+        capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    return result.returncode == 0 and is_junction(link)
+
+
+def ensure_uploads_link(
+    public_dir: Path, data_uploads: Path, make_link: Callable[[Path, Path], bool] = make_junction,
+) -> bool:
+    """Point public/uploads at data/uploads; without junction support keep a synced copy and return False."""
     link = public_dir / "uploads"
     data_uploads.mkdir(parents=True, exist_ok=True)
     if is_junction(link):
-        return True
+        if _same_path(os.readlink(link), data_uploads):
+            return True
+        os.rmdir(link)
     if link.exists():
-        _merge_into(link, data_uploads)
-        shutil.rmtree(link)
-    result = subprocess.run(
-        ["cmd", "/c", "mklink", "/J", str(link), str(data_uploads)],
-        capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    if result.returncode != 0 or not is_junction(link):
-        if not link.exists():
-            shutil.copytree(data_uploads, link)
-        return False
-    return True
+        _copy_missing(link, data_uploads)
+        aside = link.with_name("uploads.replaced")
+        if aside.exists():
+            shutil.rmtree(aside)
+        link.rename(aside)
+        if make_link(link, data_uploads):
+            shutil.rmtree(aside)
+            return True
+        aside.rename(link)
+    elif make_link(link, data_uploads):
+        return True
+    link.mkdir(exist_ok=True)
+    mirror_newer(data_uploads, link)
+    return False
 
 
 class PhpServer:
