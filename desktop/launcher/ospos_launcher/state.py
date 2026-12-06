@@ -17,15 +17,26 @@ def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
 class Secrets:
     db_password: str
     encryption_key: str
+    root_password: str = ""
 
     @classmethod
     def load_or_create(cls, path: Path) -> "Secrets":
         if path.exists():
             raw = json.loads(path.read_text(encoding="utf-8"))
-            return cls(db_password=raw["db_password"], encryption_key=raw["encryption_key"])
+            loaded = cls(
+                db_password=raw["db_password"],
+                encryption_key=raw["encryption_key"],
+                root_password=raw.get("root_password", ""),
+            )
+            if loaded.root_password:
+                return loaded
+            upgraded = cls(loaded.db_password, loaded.encryption_key, secrets.token_urlsafe(24))
+            write_json_atomic(path, asdict(upgraded))
+            return upgraded
         created = cls(
             db_password=secrets.token_urlsafe(24),
             encryption_key="hex2bin:" + secrets.token_hex(32),
+            root_password=secrets.token_urlsafe(24),
         )
         write_json_atomic(path, asdict(created))
         return created

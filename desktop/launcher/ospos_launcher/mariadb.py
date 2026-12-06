@@ -23,6 +23,10 @@ class DbCommandError(Exception):
     pass
 
 
+def root_password(secrets: Secrets) -> str:
+    return secrets.root_password or secrets.db_password
+
+
 def sql_string(value: str) -> str:
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
@@ -72,14 +76,20 @@ class MariaDb:
         if result.returncode != 0 or not self.is_initialized():
             raise StartupError("mariadb-install-db failed", self.log_path)
 
+    @property
+    def files_dir(self) -> Path:
+        return self.paths.data / "mysql-files"
+
     def start(self, port: int) -> None:
         self.port = port
+        self.files_dir.mkdir(parents=True, exist_ok=True)
         self._proc = spawn(
             [
                 self._exe("mariadbd.exe"),
                 f"--defaults-file={self.paths.my_ini}",
                 f"--datadir={self.paths.mysql_data}",
                 f"--port={port}",
+                f"--secure-file-priv={self.files_dir}",
                 "--console",
             ],
             self.paths.mariadb_bin, self.log_path, self.job,
@@ -111,13 +121,15 @@ class MariaDb:
         return True
 
     def bootstrap(self, secrets: Secrets) -> None:
-        if not self._root_password_works(secrets.db_password) and not self._root_password_works(""):
+        candidates = dict.fromkeys([root_password(secrets), secrets.db_password, ""])
+        if not any(self._root_password_works(candidate) for candidate in candidates):
             raise DbCommandError("cannot authenticate as root")
         stray_hosts = self.query(
             "SELECT Host FROM mysql.global_priv WHERE User='root' AND Host NOT IN ('localhost','127.0.0.1','::1')",
             user="root", database="mysql",
         ).split()
         password = sql_string(secrets.db_password)
+        root_secret = sql_string(root_password(secrets))
         statements = [f"DROP USER IF EXISTS 'root'@{sql_string(host)}" for host in stray_hosts]
         statements += [
             f"CREATE DATABASE IF NOT EXISTS {DB_NAME} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci",
@@ -125,14 +137,13 @@ class MariaDb:
             f"ALTER USER '{DB_USER}'@'{HOST}' IDENTIFIED BY {password}",
             f"GRANT ALL PRIVILEGES ON {DB_NAME}.* TO '{DB_USER}'@'{HOST}'",
         ]
-        statements += [f"ALTER USER 'root'@'{host}' IDENTIFIED BY {password}" for host in LOCAL_ROOT_HOSTS]
+        statements += [f"ALTER USER 'root'@'{host}' IDENTIFIED BY {root_secret}" for host in LOCAL_ROOT_HOSTS]
         statements.append("FLUSH PRIVILEGES")
         self.query(";\n".join(statements), user="root", database="mysql")
-        self._passwords["root"] = secrets.db_password
-        self._passwords[DB_USER] = secrets.db_password
+        self.set_passwords(secrets)
 
     def set_passwords(self, secrets: Secrets) -> None:
-        self._passwords["root"] = secrets.db_password
+        self._passwords["root"] = root_password(secrets)
         self._passwords[DB_USER] = secrets.db_password
 
     def query(self, sql: str, database: str = DB_NAME, user: str = DB_USER) -> str:
@@ -150,14 +161,15 @@ class MariaDb:
         )
 
     def load(self, sql_file: Path) -> None:
+        # Runs as the app user: a crafted dump cannot touch other databases or write files.
         self.query(
             f"DROP DATABASE IF EXISTS {DB_NAME}; "
             f"CREATE DATABASE {DB_NAME} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci",
-            user="root", database="mysql",
+            database="information_schema",
         )
         self._run(
-            [self._exe("mariadb.exe"), *self._client_args("root"), "--default-character-set=utf8mb4", DB_NAME],
-            "root", stdin=sql_file.read_bytes(),
+            [self._exe("mariadb.exe"), *self._client_args(DB_USER), "--default-character-set=utf8mb4", DB_NAME],
+            DB_USER, stdin=sql_file.read_bytes(),
         )
 
     def server_version(self) -> str:

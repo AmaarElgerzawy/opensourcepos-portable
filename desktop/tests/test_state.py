@@ -28,3 +28,18 @@ def test_settings_roundtrip(tmp_path: Path) -> None:
     loaded = DesktopSettings.load(settings_file)
     assert loaded.print_mode == "direct"
     assert loaded.printer_name == "XP-80"
+
+
+def test_secrets_root_password_differs_from_app_password(tmp_path: Path) -> None:
+    created = Secrets.load_or_create(tmp_path / "secrets.json")
+    assert len(created.root_password) >= 24
+    assert created.root_password != created.db_password
+
+
+def test_secrets_upgrade_old_file_with_root_password(tmp_path: Path) -> None:
+    secrets_file = tmp_path / "secrets.json"
+    secrets_file.write_text('{"db_password": "old", "encryption_key": "k"}', encoding="utf-8")
+    upgraded = Secrets.load_or_create(secrets_file)
+    assert (upgraded.db_password, upgraded.encryption_key) == ("old", "k")
+    assert upgraded.root_password not in ("", "old")
+    assert Secrets.load_or_create(secrets_file) == upgraded

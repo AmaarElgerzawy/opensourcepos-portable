@@ -1,10 +1,11 @@
 import socket
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from conftest import make_app_paths, needs_runtime
-from ospos_launcher.mariadb import MariaDb, StartupError
+from ospos_launcher.mariadb import DbCommandError, MariaDb, StartupError
 from ospos_launcher.ports import pick_port
 from ospos_launcher.state import Secrets
 from ospos_launcher.winapi import JobObject
@@ -72,3 +73,41 @@ def test_wait_ready_raises_with_log_path_when_port_taken(tmp_path: Path) -> None
             db.wait_ready(timeout=20)
     assert error.value.log_path == paths.logs / "mariadb.log"
     db.shutdown(timeout=5)
+
+
+@pytest.fixture
+def bootstrapped(tmp_path: Path) -> Iterator[tuple[MariaDb, Secrets, Path]]:
+    paths = make_app_paths(tmp_path / "root")
+    db = MariaDb(paths, JobObject())
+    secrets = Secrets.load_or_create(paths.secrets_file)
+    db.initialize()
+    db.start(pick_port(3307))
+    try:
+        db.wait_ready()
+        db.bootstrap(secrets)
+        yield db, secrets, paths.data
+    finally:
+        db.shutdown()
+
+
+def test_root_uses_its_own_password(bootstrapped: tuple[MariaDb, Secrets, Path]) -> None:
+    db, secrets, _ = bootstrapped
+    assert db.query("SELECT 1", user="root").strip().endswith("1")
+    db.set_passwords(Secrets(secrets.db_password, secrets.encryption_key, secrets.db_password))
+    with pytest.raises(DbCommandError):
+        db.query("SELECT 1", user="root")
+
+
+def test_secure_file_priv_is_confined(bootstrapped: tuple[MariaDb, Secrets, Path]) -> None:
+    db, _, data = bootstrapped
+    assert "mysql-files" in db.query("SELECT @@secure_file_priv")
+
+
+def test_load_cannot_write_files(bootstrapped: tuple[MariaDb, Secrets, Path], tmp_path: Path) -> None:
+    db, _, _ = bootstrapped
+    target = tmp_path / "evil.txt"
+    sql = tmp_path / "evil.sql"
+    sql.write_text(f"CREATE TABLE t (a INT);\nSELECT 1 INTO OUTFILE '{target.as_posix()}';\n", encoding="utf-8")
+    with pytest.raises(DbCommandError):
+        db.load(sql)
+    assert not target.exists()
