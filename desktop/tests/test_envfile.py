@@ -5,9 +5,9 @@ from ospos_launcher.state import Secrets
 
 
 def test_render_env_contains_required_keys() -> None:
-    env = render_env(3307, Secrets("pw", "hex2bin:ab"))
+    env = render_env(3307, 8765, Secrets("pw", "hex2bin:ab"))
     assert "CI_ENVIRONMENT=production" in env
-    assert "app.allowedHostnames='127.0.0.1'" in env
+    assert "app.allowedHostnames='127.0.0.1:8765'" in env
     assert "database.default.hostname='127.0.0.1'" in env
     assert "database.default.port=3307" in env
     assert "database.default.username='ospos'" in env
@@ -17,7 +17,7 @@ def test_render_env_contains_required_keys() -> None:
 
 
 def test_render_env_escapes_quote_in_password() -> None:
-    assert "database.default.password='pw\\'x'" in render_env(3307, Secrets("pw'x", "k"))
+    assert "database.default.password='pw\\'x'" in render_env(3307, 8765, Secrets("pw'x", "k"))
 
 
 def test_write_env_is_utf8_without_bom_in_arabic_path(tmp_path: Path) -> None:

@@ -13,10 +13,10 @@ def _quote(value: str) -> str:
     return f"'{escaped}'"
 
 
-def render_env(db_port: int, secrets: Secrets) -> str:
+def render_env(db_port: int, php_port: int, secrets: Secrets) -> str:
     lines = [
         "CI_ENVIRONMENT=production",
-        f"app.allowedHostnames={_quote(HOST)}",
+        f"app.allowedHostnames={_quote(f'{HOST}:{php_port}')}",
         f"database.default.hostname={_quote(HOST)}",
         f"database.default.port={db_port}",
         f"database.default.username={_quote(DB_USER)}",

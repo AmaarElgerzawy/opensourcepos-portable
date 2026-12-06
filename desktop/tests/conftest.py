@@ -28,16 +28,16 @@ def make_app_paths(root: Path, with_ospos: bool = False) -> AppPaths:
     junction(root / "runtime", RUNTIME)
     if with_ospos:
         (root / "ospos").mkdir(parents=True)
-        for name in ("app", "vendor"):
-            junction(root / "ospos" / name, STAGED_OSPOS / name)
+        junction(root / "ospos" / "vendor", STAGED_OSPOS / "vendor")
         for name in ("spark", "preload.php"):
             target = STAGED_OSPOS / name
             if target.exists():
                 (root / "ospos" / name).write_bytes(target.read_bytes())
-        subprocess.run(
-            ["robocopy", str(STAGED_OSPOS / "public"), str(root / "ospos" / "public"), "/E", "/NFL", "/NDL", "/NJH", "/NJS"],
-            capture_output=True,
-        )
+        for name in ("app", "public"):
+            subprocess.run(
+                ["robocopy", str(STAGED_OSPOS / name), str(root / "ospos" / name), "/E", "/NFL", "/NDL", "/NJH", "/NJS"],
+                capture_output=True,
+            )
     paths = AppPaths.from_root(root)
     paths.ensure_data_dirs()
     return paths
