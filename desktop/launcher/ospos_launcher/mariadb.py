@@ -98,7 +98,7 @@ class MariaDb:
     def running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
-    def wait_ready(self, timeout: float = 30) -> None:
+    def wait_ready(self, timeout: float = 180) -> None:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if not self.running():

@@ -111,3 +111,9 @@ def test_load_cannot_write_files(bootstrapped: tuple[MariaDb, Secrets, Path], tm
     with pytest.raises(DbCommandError):
         db.load(sql)
     assert not target.exists()
+
+
+def test_wait_ready_allows_long_crash_recovery() -> None:
+    import inspect
+
+    assert inspect.signature(MariaDb.wait_ready).parameters["timeout"].default >= 180
