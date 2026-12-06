@@ -66,3 +66,31 @@ def test_migrate_raises_when_database_is_down(stack: Stack) -> None:
     stack.db.shutdown()
     with pytest.raises(MigrationError):
         stack.php.migrate()
+
+
+def test_runs_from_arabic_path_without_8dot3_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ospos_launcher import mariadb as mariadb_module
+    from ospos_launcher import php as php_module
+
+    monkeypatch.setattr(php_module, "short_path", str, raising=False)
+    monkeypatch.setattr(mariadb_module, "short_path", str, raising=False)
+    paths = make_app_paths(tmp_path / "مجلد بدون أسماء قصيرة" / "OSPOS Portable", with_ospos=True)
+    job = JobObject()
+    db, php = MariaDb(paths, job), PhpServer(paths, job)
+    secrets = Secrets.load_or_create(paths.secrets_file)
+    db.initialize()
+    db.start(pick_port(3307))
+    try:
+        db.wait_ready()
+        db.bootstrap(secrets)
+        php.port = pick_port(8765)
+        write_env(paths.env_file, render_env(db.port, php.port, secrets))
+        ensure_uploads_link(paths.ospos_public, paths.uploads)
+        php.migrate()
+        php.start(php.port)
+        php.wait_ready()
+        with urllib.request.urlopen(php.url + "login", timeout=20) as response:
+            assert 'name="username"' in response.read().decode("utf-8", errors="replace")
+    finally:
+        php.stop()
+        db.shutdown()

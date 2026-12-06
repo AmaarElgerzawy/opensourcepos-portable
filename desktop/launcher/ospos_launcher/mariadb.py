@@ -8,7 +8,7 @@ from ospos_launcher.envfile import DB_NAME, DB_USER
 from ospos_launcher.paths import AppPaths
 from ospos_launcher.ports import HOST
 from ospos_launcher.state import Secrets
-from ospos_launcher.winapi import JobObject, short_path, spawn
+from ospos_launcher.winapi import JobObject, spawn
 
 LOCAL_ROOT_HOSTS = ("localhost", "127.0.0.1", "::1")
 
@@ -37,7 +37,7 @@ class MariaDb:
         self._passwords: dict[str, str] = {}
 
     def _exe(self, name: str) -> str:
-        return short_path(self.paths.mariadb_bin / name)
+        return str(self.paths.mariadb_bin / name)
 
     def _client_args(self, user: str) -> list[str]:
         return [f"--host={HOST}", f"--port={self.port}", "--protocol=TCP", f"--user={user}"]
@@ -48,7 +48,7 @@ class MariaDb:
         try:
             result = subprocess.run(
                 args, input=stdin, stdout=out, stderr=subprocess.PIPE, env=env,
-                cwd=short_path(self.paths.mariadb_bin), creationflags=subprocess.CREATE_NO_WINDOW,
+                cwd=self.paths.mariadb_bin, creationflags=subprocess.CREATE_NO_WINDOW,
             )
         finally:
             if stdout_file:
@@ -63,8 +63,8 @@ class MariaDb:
     def initialize(self) -> None:
         self.paths.mysql_data.mkdir(parents=True, exist_ok=True)
         result = subprocess.run(
-            [self._exe("mariadb-install-db.exe"), f"--datadir={short_path(self.paths.mysql_data)}"],
-            capture_output=True, cwd=short_path(self.paths.mariadb_bin), creationflags=subprocess.CREATE_NO_WINDOW,
+            [self._exe("mariadb-install-db.exe"), f"--datadir={self.paths.mysql_data}"],
+            capture_output=True, cwd=self.paths.mariadb_bin, creationflags=subprocess.CREATE_NO_WINDOW,
         )
         self.paths.logs.mkdir(parents=True, exist_ok=True)
         with open(self.log_path, "ab") as log:
@@ -77,12 +77,12 @@ class MariaDb:
         self._proc = spawn(
             [
                 self._exe("mariadbd.exe"),
-                f"--defaults-file={short_path(self.paths.my_ini)}",
-                f"--datadir={short_path(self.paths.mysql_data)}",
+                f"--defaults-file={self.paths.my_ini}",
+                f"--datadir={self.paths.mysql_data}",
                 f"--port={port}",
                 "--console",
             ],
-            Path(short_path(self.paths.mariadb_bin)), self.log_path, self.job,
+            self.paths.mariadb_bin, self.log_path, self.job,
         )
 
     def running(self) -> bool:

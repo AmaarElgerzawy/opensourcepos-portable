@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ospos_launcher.paths import AppPaths
 from ospos_launcher.ports import HOST
-from ospos_launcher.winapi import JobObject, short_path, spawn
+from ospos_launcher.winapi import JobObject, spawn
 
 ROUTER = Path("vendor") / "codeigniter4" / "framework" / "system" / "rewrite.php"
 MIGRATION_SUCCESS = "Migrations complete."
@@ -65,12 +65,13 @@ class PhpServer:
         self.log_path = paths.logs / "php.log"
         self._proc: subprocess.Popen | None = None
 
-    def _php(self) -> list[str]:
-        return [short_path(self.paths.php_exe), "-c", short_path(self.paths.php_ini)]
+    def _php(self, cwd: Path) -> list[str]:
+        # PHP reads argv in the ANSI codepage, so only ASCII relative paths go on the command line.
+        return [str(self.paths.php_exe), "-c", os.path.relpath(self.paths.php_ini, cwd)]
 
     def migrate(self) -> None:
         result = subprocess.run(
-            [*self._php(), "spark", "migrate", "-n", "App"],
+            [*self._php(self.paths.ospos), "spark", "migrate", "-n", "App"],
             cwd=self.paths.ospos, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW,
         )
         output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
@@ -84,7 +85,7 @@ class PhpServer:
     def start(self, port: int) -> None:
         self.port = port
         self._proc = spawn(
-            [*self._php(), "-S", f"{HOST}:{port}", "-t", ".", str(Path("..") / ROUTER)],
+            [*self._php(self.paths.ospos_public), "-S", f"{HOST}:{port}", "-t", ".", str(Path("..") / ROUTER)],
             self.paths.ospos_public, self.log_path, self.job,
         )
 
@@ -114,7 +115,8 @@ class PhpServer:
 
     def run_script(self, script: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [*self._php(), short_path(script)], env=dict(os.environ, **env), capture_output=True,
+            [*self._php(self.paths.runtime_php), os.path.relpath(script, self.paths.runtime_php)],
+            env=dict(os.environ, **env), capture_output=True,
             cwd=self.paths.runtime_php, creationflags=subprocess.CREATE_NO_WINDOW,
         )
 
