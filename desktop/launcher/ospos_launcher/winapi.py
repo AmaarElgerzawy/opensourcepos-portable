@@ -1,4 +1,5 @@
 import ctypes
+import winreg
 import hashlib
 import subprocess
 from ctypes import wintypes
@@ -151,3 +152,23 @@ def short_path(path: Path) -> str:
 
 def message_box(text: str, title: str = "OSPOS") -> None:
     user32.MessageBoxW(None, text, title, MB_OK | MB_ICONINFORMATION | MB_RIGHT | MB_RTLREADING)
+
+
+WEBVIEW2_RUNTIME_KEY = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+
+def webview2_available() -> bool:
+    candidates = (
+        (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\{WEBVIEW2_RUNTIME_KEY}"),
+        (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\{WEBVIEW2_RUNTIME_KEY}"),
+        (winreg.HKEY_CURRENT_USER, rf"SOFTWARE\{WEBVIEW2_RUNTIME_KEY}"),
+    )
+    for hive, key in candidates:
+        try:
+            with winreg.OpenKey(hive, key) as handle:
+                version, _ = winreg.QueryValueEx(handle, "pv")
+        except OSError:
+            continue
+        if version and str(version) != "0.0.0.0":
+            return True
+    return False

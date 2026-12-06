@@ -1,0 +1,200 @@
+from pathlib import Path
+
+import pytest
+
+from ospos_launcher import app, messages
+from ospos_launcher.paths import AppPaths
+from ospos_launcher.php import MigrationError
+from ospos_launcher.state import DesktopSettings
+
+APP_VERSION = "3.4.4"
+DB_VERSION = "11.4.14-MariaDB"
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+
+class FakeDb:
+    def __init__(self, rec: Recorder, initialized: bool) -> None:
+        self.rec = rec
+        self._initialized = initialized
+        self.port: int | None = None
+
+    def is_initialized(self) -> bool:
+        return self._initialized
+
+    def initialize(self) -> None:
+        self.rec.calls.append("db.initialize")
+
+    def start(self, port: int) -> None:
+        self.port = port
+        self.rec.calls.append("db.start")
+
+    def wait_ready(self) -> None:
+        self.rec.calls.append("db.wait_ready")
+
+    def bootstrap(self, secrets: object) -> None:
+        self.rec.calls.append("db.bootstrap")
+
+    def server_version(self) -> str:
+        return DB_VERSION
+
+    def upgrade_if_needed(self) -> bool:
+        self.rec.calls.append("db.upgrade_if_needed")
+        return False
+
+    def shutdown(self) -> None:
+        self.rec.calls.append("db.shutdown")
+
+
+class FakePhp:
+    def __init__(self, rec: Recorder, fail_migrate: bool = False) -> None:
+        self.rec = rec
+        self.fail_migrate = fail_migrate
+        self.port: int | None = None
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/"
+
+    def migrate(self) -> None:
+        self.rec.calls.append("php.migrate")
+        if self.fail_migrate:
+            raise MigrationError("boom")
+
+    def start(self, port: int) -> None:
+        self.port = port
+        self.rec.calls.append("php.start")
+
+    def wait_ready(self) -> None:
+        self.rec.calls.append("php.wait_ready")
+
+    def stop(self) -> None:
+        self.rec.calls.append("php.stop")
+
+
+def _deps(rec: Recorder, initialized: bool, fail_migrate: bool = False) -> app.Deps:
+    return app.Deps(
+        make_db=lambda paths, job: FakeDb(rec, initialized),
+        make_php=lambda paths, job: FakePhp(rec, fail_migrate),
+        pick_port=lambda preferred: preferred,
+        write_env=lambda path, content: rec.calls.append("write_env"),
+        ensure_uploads_link=lambda public, uploads: rec.calls.append("uploads_link") or True,
+        apply_defaults=lambda db: rec.calls.append("apply_defaults"),
+        auto_backup=lambda db, paths, reason: rec.calls.append(f"auto_backup:{reason}"),
+    )
+
+
+@pytest.fixture
+def paths(tmp_path: Path) -> AppPaths:
+    return AppPaths.from_root(tmp_path / "root")
+
+
+def test_startup_order_first_run(paths: AppPaths) -> None:
+    rec = Recorder()
+    running = app.startup(paths, None, APP_VERSION, _deps(rec, initialized=False))
+    assert rec.calls == [
+        "db.initialize", "db.start", "db.wait_ready", "db.bootstrap", "db.upgrade_if_needed",
+        "write_env", "uploads_link", "php.migrate", "apply_defaults", "php.start", "php.wait_ready",
+    ]
+    assert running.url == "http://127.0.0.1:8765/"
+    assert running.first_run is True
+
+
+def test_startup_skips_initialize_and_defaults_on_later_runs(paths: AppPaths) -> None:
+    app.startup(paths, None, APP_VERSION, _deps(Recorder(), initialized=False))
+    (paths.data / "first-run.done").write_text("done", encoding="utf-8")
+    rec = Recorder()
+    running = app.startup(paths, None, APP_VERSION, _deps(rec, initialized=True))
+    assert "db.initialize" not in rec.calls
+    assert "apply_defaults" not in rec.calls
+    assert not any(call.startswith("auto_backup") for call in rec.calls)
+    assert running.first_run is False
+
+
+def test_startup_takes_pre_upgrade_backup_when_app_version_changes(paths: AppPaths) -> None:
+    app.startup(paths, None, APP_VERSION, _deps(Recorder(), initialized=False))
+    rec = Recorder()
+    app.startup(paths, None, "3.5.0", _deps(rec, initialized=True))
+    assert rec.calls.index("auto_backup:pre-upgrade") < rec.calls.index("db.upgrade_if_needed")
+    assert rec.calls.index("auto_backup:pre-upgrade") < rec.calls.index("php.migrate")
+
+
+def test_startup_failure_stops_started_processes(paths: AppPaths) -> None:
+    rec = Recorder()
+    with pytest.raises(MigrationError):
+        app.startup(paths, None, APP_VERSION, _deps(rec, initialized=True, fail_migrate=True))
+    assert rec.calls[-2:] == ["php.stop", "db.shutdown"]
+
+
+def test_failed_startup_does_not_record_versions(paths: AppPaths) -> None:
+    with pytest.raises(MigrationError):
+        app.startup(paths, None, APP_VERSION, _deps(Recorder(), initialized=False, fail_migrate=True))
+    assert app.versions_changed(paths, APP_VERSION, DB_VERSION)
+
+
+def test_shutdown_order(paths: AppPaths) -> None:
+    rec = Recorder()
+    running = app.startup(paths, None, APP_VERSION, _deps(rec, initialized=True))
+    rec.calls.clear()
+    app.shutdown(running, _deps(rec, initialized=True))
+    assert rec.calls == ["php.stop", "auto_backup:close", "db.shutdown"]
+
+
+def test_shutdown_still_stops_db_when_backup_fails(paths: AppPaths) -> None:
+    rec = Recorder()
+    running = app.startup(paths, None, APP_VERSION, _deps(rec, initialized=True))
+    rec.calls.clear()
+    deps = _deps(rec, initialized=True)
+
+    def broken_backup(db: object, paths: AppPaths, reason: str) -> None:
+        raise OSError("disk full")
+
+    deps.auto_backup = broken_backup
+    app.shutdown(running, deps)
+    assert rec.calls == ["php.stop", "db.shutdown"]
+
+
+def test_read_app_version(tmp_path: Path) -> None:
+    config = tmp_path / "ospos" / "app" / "Config" / "App.php"
+    config.parent.mkdir(parents=True)
+    config.write_text("<?php\n    public string $application_version = '3.4.4-dev';\n", encoding="utf-8")
+    assert app.read_app_version(AppPaths.from_root(tmp_path)) == "3.4.4-dev"
+
+
+def test_run_returns_0_and_focuses_when_already_running(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    focused: list[str] = []
+    monkeypatch.setattr(app, "resolve_root", lambda: tmp_path)
+    monkeypatch.setattr(app, "bring_existing_window_to_front", lambda title: focused.append(title) or True)
+    with app.SingleInstance(app.instance_name(tmp_path)):
+        assert app.run() == 0
+    assert focused == ["OSPOS"]
+
+
+def test_run_refuses_unwritable_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    shown: list[str] = []
+    monkeypatch.setattr(app, "resolve_root", lambda: tmp_path)
+    monkeypatch.setattr(AppPaths, "is_writable", lambda self: False)
+    monkeypatch.setattr(app, "message_box", lambda text, title="OSPOS": shown.append(text))
+    assert app.run() == 1
+    assert shown == [messages.NOT_WRITABLE]
+
+
+def test_run_reports_startup_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    shown: list[str] = []
+    monkeypatch.setattr(app, "resolve_root", lambda: tmp_path)
+    monkeypatch.setattr(app, "message_box", lambda text, title="OSPOS": shown.append(text))
+    monkeypatch.setattr(app, "read_app_version", lambda paths: APP_VERSION)
+
+    def failing_startup(*args: object, **kwargs: object) -> None:
+        raise MigrationError("boom")
+
+    monkeypatch.setattr(app, "startup", failing_startup)
+    assert app.run() == 1
+    assert shown and str(tmp_path / "data" / "logs") in shown[0]
+
+
+def test_settings_default_is_dialog() -> None:
+    assert DesktopSettings().print_mode == "dialog"
