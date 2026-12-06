@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from conftest import make_app_paths, needs_ospos, needs_runtime
-from ospos_launcher.backup import InvalidBackup, auto_backup, export_backup, restore_backup, validate_backup
+from ospos_launcher.backup import InvalidBackup, RestoreFailed, auto_backup, export_backup, restore_backup, validate_backup
 from ospos_launcher.envfile import render_env, write_env
 from ospos_launcher.mariadb import MariaDb
 from ospos_launcher.paths import AppPaths
@@ -15,21 +15,26 @@ from ospos_launcher.ports import pick_port
 from ospos_launcher.state import Secrets
 from ospos_launcher.winapi import JobObject
 
-SQL = b"CREATE TABLE `ospos_app_config` (`key` varchar(50));\n"
+SQL = b"CREATE TABLE `ospos_app_config` (`key` varchar(50));\n-- Dump completed on 2026-12-06 20:00:00\n"
 
 
 class FakeDb:
-    def __init__(self, calls: list[str]) -> None:
+    def __init__(self, calls: list[str], fail_loads: int = 0, dump_sql: bytes = SQL) -> None:
         self.calls = calls
-        self.loaded: bytes | None = None
+        self.fail_loads = fail_loads
+        self.dump_sql = dump_sql
+        self.loaded: list[bytes] = []
 
     def dump(self, out_file: Path) -> None:
         self.calls.append("db.dump")
-        out_file.write_bytes(SQL)
+        out_file.write_bytes(self.dump_sql)
 
     def load(self, sql_file: Path) -> None:
         self.calls.append("db.load")
-        self.loaded = sql_file.read_bytes()
+        self.loaded.append(sql_file.read_bytes())
+        if self.fail_loads:
+            self.fail_loads -= 1
+            raise RuntimeError("disk full")
 
 
 class FakePhp:
@@ -108,7 +113,7 @@ def test_restore_takes_safety_backup_then_loads_and_migrates(paths: AppPaths, tm
     db = FakeDb(calls)
     restore_backup(db, FakePhp(calls), paths, backup)
     assert calls == ["db.dump", "db.load", "php.migrate"]
-    assert db.loaded == SQL
+    assert db.loaded == [SQL]
     assert (paths.uploads / "item_pics" / "new.png").read_bytes() == b"new"
     assert not (paths.uploads / "old.png").exists()
     assert len(list(paths.backups.glob("OSPOS-pre-restore-*.zip"))) == 1
@@ -157,3 +162,34 @@ def test_real_export_and_restore_roundtrip(running: tuple[AppPaths, MariaDb, Php
     restore_backup(db, php, app_paths, out)
     assert db.query("SELECT value FROM ospos_app_config WHERE `key`='backup_probe'").strip() == "مرحبا"
     assert (app_paths.ospos_public / "uploads" / "item_pics" / "p.png").read_bytes() == b"pic"
+
+
+def test_validate_rejects_truncated_dump(tmp_path: Path) -> None:
+    truncated = b"CREATE TABLE `ospos_app_config` (`key` varchar(50));\nINSERT INTO"
+    with pytest.raises(InvalidBackup):
+        validate_backup(_make_zip(tmp_path / "x.zip", {"manifest.json": _manifest(), "ospos.sql": truncated}))
+
+
+def test_validate_rejects_corrupted_entry(tmp_path: Path) -> None:
+    backup = tmp_path / "x.zip"
+    with zipfile.ZipFile(backup, "w", compression=zipfile.ZIP_STORED) as zipped:
+        zipped.writestr("manifest.json", _manifest())
+        zipped.writestr("ospos.sql", SQL)
+        zipped.writestr("uploads/pic.png", b"PICTURE-BYTES-0123456789")
+    data = backup.read_bytes()
+    backup.write_bytes(data.replace(b"PICTURE-BYTES", b"XXXXXXXXXXXXX"))
+    with pytest.raises(InvalidBackup):
+        validate_backup(backup)
+
+
+def test_failed_restore_rolls_back_database_and_uploads(paths: AppPaths, tmp_path: Path) -> None:
+    calls: list[str] = []
+    current_sql = SQL.replace(b"varchar(50)", b"varchar(51)")
+    (paths.uploads / "item_pics" / "current.png").write_bytes(b"current")
+    backup = _make_zip(tmp_path / "x.zip", {"manifest.json": _manifest(), "ospos.sql": SQL, "uploads/item_pics/new.png": b"new"})
+    db = FakeDb(calls, fail_loads=1, dump_sql=current_sql)
+    with pytest.raises(RestoreFailed):
+        restore_backup(db, FakePhp(calls), paths, backup)
+    assert db.loaded == [SQL, current_sql]
+    assert (paths.uploads / "item_pics" / "current.png").read_bytes() == b"current"
+    assert not (paths.uploads / "item_pics" / "new.png").exists()

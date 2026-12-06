@@ -14,10 +14,15 @@ SQL_NAME = "ospos.sql"
 MANIFEST_NAME = "manifest.json"
 UPLOADS_PREFIX = "uploads/"
 SCHEMA_MARKER = b"CREATE TABLE `ospos_app_config`"
+DUMP_TRAILER = b"-- Dump completed"
 AUTO_BACKUP_KEEP = 7
 
 
 class InvalidBackup(Exception):
+    pass
+
+
+class RestoreFailed(Exception):
     pass
 
 
@@ -68,9 +73,19 @@ def validate_backup(zip_path: Path) -> None:
             manifest = json.loads(zipped.read(MANIFEST_NAME))
             if manifest.get("format") != BACKUP_FORMAT or manifest.get("version") != BACKUP_VERSION:
                 raise InvalidBackup("not an OSPOS portable backup")
+            if zipped.testzip() is not None:
+                raise InvalidBackup("corrupted entry in backup")
+            has_schema = False
+            tail = b""
             with zipped.open(SQL_NAME) as sql:
-                if not any(SCHEMA_MARKER in line for line in sql):
-                    raise InvalidBackup("database dump has no OSPOS schema")
+                for line in sql:
+                    has_schema = has_schema or SCHEMA_MARKER in line
+                    if line.strip():
+                        tail = line
+            if not has_schema:
+                raise InvalidBackup("database dump has no OSPOS schema")
+            if not tail.startswith(DUMP_TRAILER):
+                raise InvalidBackup("database dump is incomplete")
             for name in names:
                 if name not in (MANIFEST_NAME, SQL_NAME) and not _is_safe_upload_member(name):
                     raise InvalidBackup(f"unexpected entry {name}")
@@ -78,29 +93,50 @@ def validate_backup(zip_path: Path) -> None:
         raise InvalidBackup(str(error)) from error
 
 
-def _replace_uploads(zipped: zipfile.ZipFile, uploads: Path) -> None:
+def _extract(zip_path: Path, target: Path) -> tuple[Path, Path]:
+    sql_file = target / SQL_NAME
+    uploads = target / "uploads"
+    uploads.mkdir(parents=True)
+    with zipfile.ZipFile(zip_path) as zipped:
+        with zipped.open(SQL_NAME) as source, open(sql_file, "wb") as out:
+            shutil.copyfileobj(source, out)
+        for info in zipped.infolist():
+            if info.filename.startswith(UPLOADS_PREFIX) and not info.is_dir():
+                destination = uploads / info.filename[len(UPLOADS_PREFIX):]
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with zipped.open(info) as source, open(destination, "wb") as out:
+                    shutil.copyfileobj(source, out)
+    (uploads / "item_pics").mkdir(exist_ok=True)
+    return sql_file, uploads
+
+
+def _replace_uploads(source: Path, uploads: Path) -> None:
     uploads.mkdir(parents=True, exist_ok=True)
     for child in uploads.iterdir():
         shutil.rmtree(child) if child.is_dir() else child.unlink()
-    for info in zipped.infolist():
-        if info.filename.startswith(UPLOADS_PREFIX) and not info.is_dir():
-            target = uploads / info.filename[len(UPLOADS_PREFIX):]
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zipped.open(info) as source, open(target, "wb") as out:
-                shutil.copyfileobj(source, out)
-    (uploads / "item_pics").mkdir(exist_ok=True)
+    shutil.copytree(source, uploads, dirs_exist_ok=True)
+
+
+def _apply(db: Database, php: Migrator, sql_file: Path, uploads_source: Path, uploads: Path) -> None:
+    db.load(sql_file)
+    _replace_uploads(uploads_source, uploads)
+    php.migrate()
 
 
 def restore_backup(db: Database, php: Migrator, paths: AppPaths, zip_path: Path) -> None:
     validate_backup(zip_path)
-    auto_backup(db, paths, "pre-restore")
-    with tempfile.TemporaryDirectory(prefix="ospos-restore-") as tmp, zipfile.ZipFile(zip_path) as zipped:
-        sql_file = Path(tmp) / SQL_NAME
-        with zipped.open(SQL_NAME) as source, open(sql_file, "wb") as out:
-            shutil.copyfileobj(source, out)
-        db.load(sql_file)
-        _replace_uploads(zipped, paths.uploads)
-    php.migrate()
+    safety = auto_backup(db, paths, "pre-restore")
+    with tempfile.TemporaryDirectory(prefix="ospos-restore-") as tmp:
+        incoming_sql, incoming_uploads = _extract(zip_path, Path(tmp) / "incoming")
+        try:
+            _apply(db, php, incoming_sql, incoming_uploads, paths.uploads)
+        except Exception as error:
+            safety_sql, safety_uploads = _extract(safety, Path(tmp) / "safety")
+            try:
+                _apply(db, php, safety_sql, safety_uploads, paths.uploads)
+            except Exception as rollback_error:
+                raise RestoreFailed(f"restore and rollback failed; safety copy: {safety}") from rollback_error
+            raise RestoreFailed(f"restore failed and was rolled back: {error}") from error
 
 
 def auto_backup(db: Dumper, paths: AppPaths, reason: str, keep: int = AUTO_BACKUP_KEEP) -> Path:
