@@ -136,3 +136,22 @@ def test_set_admin_password_refused_after_setup(tmp_path: Path) -> None:
     assert api.set_admin_password("abc12345", "abc12345")["ok"] is True
     assert api.set_admin_password("other1234", "other1234")["ok"] is False
     assert len(php.calls) == 1
+
+
+def _get_as(url: str, username: str, password: str, page: str) -> int:
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    opener.open(url + "login", timeout=20).read()
+    data = urllib.parse.urlencode({"username": username, "password": password}).encode()
+    opener.open(url + "login", data=data, timeout=20).read()
+    try:
+        return opener.open(url + page, timeout=60).status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+@needs_runtime
+@needs_ospos
+def test_config_page_renders_for_admin(running: tuple[AppPaths, MariaDb, PhpServer, Secrets]) -> None:
+    _, _, php, _ = running
+    assert _get_as(php.url, "admin", "pointofsale", "config") == 200

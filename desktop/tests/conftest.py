@@ -33,7 +33,7 @@ def make_app_paths(root: Path, with_ospos: bool = False) -> AppPaths:
             target = STAGED_OSPOS / name
             if target.exists():
                 (root / "ospos" / name).write_bytes(target.read_bytes())
-        for name in ("app", "public"):
+        for name in ("app", "public", "writable"):
             subprocess.run(
                 ["robocopy", str(STAGED_OSPOS / name), str(root / "ospos" / name), "/E", "/NFL", "/NDL", "/NJH", "/NJS"],
                 capture_output=True,
