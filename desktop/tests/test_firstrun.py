@@ -128,3 +128,11 @@ def test_defaults_and_new_admin_password_work_end_to_end(running: tuple[AppPaths
     assert _login(php.url, "admin", "abc12345").startswith("30")
     assert "home" in _login(php.url, "admin", "abc12345")
     assert "home" not in _login(php.url, "admin", "pointofsale")
+
+
+def test_set_admin_password_refused_after_setup(tmp_path: Path) -> None:
+    php = FakePhp()
+    api, _ = _api(tmp_path, php)
+    assert api.set_admin_password("abc12345", "abc12345")["ok"] is True
+    assert api.set_admin_password("other1234", "other1234")["ok"] is False
+    assert len(php.calls) == 1

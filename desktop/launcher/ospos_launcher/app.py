@@ -56,6 +56,7 @@ class Running:
     app_version: str
     first_run: bool
     url: str = field(init=False)
+    lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
     def __post_init__(self) -> None:
         self.url = self.php.url
@@ -116,12 +117,16 @@ def startup(paths: AppPaths, job: Any, app_version: str, deps: Deps | None = Non
 
 def shutdown(running: Running, deps: Deps | None = None) -> None:
     deps = deps or Deps()
-    running.php.stop()
-    try:
-        deps.auto_backup(running.db, running.paths, "close")
-    except Exception:
-        log.exception("automatic backup on close failed")
-    running.db.shutdown()
+    with running.lock:
+        try:
+            running.php.stop()
+        except Exception:
+            log.exception("stopping php failed")
+        try:
+            deps.auto_backup(running.db, running.paths, "close")
+        except Exception:
+            log.exception("automatic backup on close failed")
+        running.db.shutdown()
 
 
 class LauncherApi:
@@ -142,6 +147,20 @@ class LauncherApi:
         return self._print.save_settings(mode, printer)
 
 
+def exclusive(action: Callable[[Any, Running], None]) -> Callable[[Any, Running], None]:
+    def guarded(window: Any, running: Running) -> None:
+        if not running.lock.acquire(blocking=False):
+            message_box(messages.OPERATION_BUSY)
+            return
+        try:
+            action(window, running)
+        finally:
+            running.lock.release()
+
+    return guarded
+
+
+@exclusive
 def export_from_menu(window: Any, running: Running) -> None:
     import webview
 
@@ -161,6 +180,7 @@ def export_from_menu(window: Any, running: Running) -> None:
     message_box(messages.BACKUP_SAVED.format(path=target))
 
 
+@exclusive
 def restore_from_menu(window: Any, running: Running) -> None:
     import webview
 

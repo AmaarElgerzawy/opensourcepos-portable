@@ -217,3 +217,35 @@ def test_launcher_api_exposes_print_methods(paths: AppPaths) -> None:
     assert api.print_page() == {"ok": True, "fallback": False}
     assert api.get_settings() == {"mode": "dialog"}
     assert api.save_settings("dialog", None) == {"ok": True}
+
+
+def test_shutdown_waits_for_running_backup_operation(paths: AppPaths) -> None:
+    import threading
+    import time
+
+    rec = Recorder()
+    running = app.startup(paths, None, APP_VERSION, _deps(rec, initialized=True))
+    rec.calls.clear()
+    running.lock.acquire()
+    worker = threading.Thread(target=app.shutdown, args=(running, _deps(rec, initialized=True)))
+    worker.start()
+    time.sleep(0.3)
+    assert "db.shutdown" not in rec.calls
+    running.lock.release()
+    worker.join(timeout=5)
+    assert rec.calls[-1] == "db.shutdown"
+
+
+def test_backup_menu_refuses_while_another_operation_runs(paths: AppPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    running = app.startup(paths, None, APP_VERSION, _deps(Recorder(), initialized=True))
+    shown: list[str] = []
+    monkeypatch.setattr(app, "message_box", lambda text, title="OSPOS": shown.append(text))
+
+    class NoDialogWindow:
+        def create_file_dialog(self, *args: object, **kwargs: object) -> None:
+            raise AssertionError("dialog must not open while busy")
+
+    with running.lock:
+        app.restore_from_menu(NoDialogWindow(), running)
+        app.export_from_menu(NoDialogWindow(), running)
+    assert shown == [messages.OPERATION_BUSY, messages.OPERATION_BUSY]

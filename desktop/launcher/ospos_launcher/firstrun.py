@@ -46,6 +46,8 @@ class SetupApi:
         self._secrets = secrets
 
     def set_admin_password(self, password: str, confirm: str) -> dict[str, Any]:
+        if not is_first_run_pending(self._paths):
+            return {"ok": False, "error": messages.SETUP_ALREADY_DONE}
         if password != confirm:
             return {"ok": False, "error": messages.PASSWORD_MISMATCH}
         if len(password) < MIN_PASSWORD_LENGTH:
