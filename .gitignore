@@ -93,3 +93,10 @@ auth.json
 /.php-cs-fixer.cache
 /build
 /.claude
+
+# Desktop build
+desktop/.venv/
+desktop/.cache/
+dist/
+__pycache__/
+.superpowers/
