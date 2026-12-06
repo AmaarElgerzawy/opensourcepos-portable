@@ -198,3 +198,22 @@ def test_run_reports_startup_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: 
 
 def test_settings_default_is_dialog() -> None:
     assert DesktopSettings().print_mode == "dialog"
+
+
+def test_launcher_api_exposes_print_methods(paths: AppPaths) -> None:
+    running = app.startup(paths, None, APP_VERSION, _deps(Recorder(), initialized=False))
+
+    class FakePrintApi:
+        def print_page(self) -> dict[str, bool]:
+            return {"ok": True, "fallback": False}
+
+        def get_settings(self) -> dict[str, object]:
+            return {"mode": "dialog"}
+
+        def save_settings(self, mode: str, printer: str | None) -> dict[str, bool]:
+            return {"ok": mode == "dialog"}
+
+    api = app.LauncherApi(running, FakePrintApi())
+    assert api.print_page() == {"ok": True, "fallback": False}
+    assert api.get_settings() == {"mode": "dialog"}
+    assert api.save_settings("dialog", None) == {"ok": True}

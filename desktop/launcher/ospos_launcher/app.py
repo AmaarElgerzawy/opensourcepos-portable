@@ -17,6 +17,7 @@ from ospos_launcher.mariadb import MariaDb
 from ospos_launcher.paths import AppPaths, resolve_root
 from ospos_launcher.php import PhpServer, ensure_uploads_link
 from ospos_launcher.ports import pick_port
+from ospos_launcher.printing import PrintApi, install_print_override, render_print_settings_page
 from ospos_launcher.state import DesktopSettings, Secrets, write_json_atomic
 from ospos_launcher.winapi import (
     JobObject,
@@ -124,11 +125,21 @@ def shutdown(running: Running, deps: Deps | None = None) -> None:
 
 
 class LauncherApi:
-    def __init__(self, running: Running) -> None:
+    def __init__(self, running: Running, print_api: Any) -> None:
         self._setup = SetupApi(running.php, running.paths, running.db.port, running.secrets)
+        self._print = print_api
 
     def set_admin_password(self, password: str, confirm: str) -> dict[str, Any]:
         return self._setup.set_admin_password(password, confirm)
+
+    def print_page(self) -> dict[str, bool]:
+        return self._print.print_page()
+
+    def get_settings(self) -> dict[str, Any]:
+        return self._print.get_settings()
+
+    def save_settings(self, mode: str, printer: str | None) -> dict[str, Any]:
+        return self._print.save_settings(mode, printer)
 
 
 def export_from_menu(window: Any, running: Running) -> None:
@@ -174,7 +185,14 @@ def restore_from_menu(window: Any, running: Running) -> None:
     window.load_url(running.url)
 
 
-def build_menu(window_ref: list[Any], running: Running, settings: DesktopSettings) -> list[Any]:
+def open_print_settings(print_api: PrintApi) -> None:
+    import webview
+
+    webview.create_window(messages.MENU_PRINT_SETTINGS, html=render_print_settings_page(), js_api=print_api,
+                          width=380, height=320, resizable=False)
+
+
+def build_menu(window_ref: list[Any], running: Running, print_api: PrintApi) -> list[Any]:
     from webview.menu import Menu, MenuAction
 
     return [
@@ -182,21 +200,35 @@ def build_menu(window_ref: list[Any], running: Running, settings: DesktopSetting
             MenuAction(messages.MENU_BACKUP_EXPORT, lambda: export_from_menu(window_ref[0], running)),
             MenuAction(messages.MENU_BACKUP_RESTORE, lambda: restore_from_menu(window_ref[0], running)),
         ]),
+        MenuAction(messages.MENU_PRINT_SETTINGS, lambda: open_print_settings(print_api)),
     ]
 
 
 def _run_window(running: Running, settings: DesktopSettings) -> None:
     import webview
 
-    api = LauncherApi(running)
     window_ref: list[Any] = []
+    print_api = PrintApi(settings, running.paths.settings_file, lambda: window_ref[0], notify=message_box)
+    api = LauncherApi(running, print_api)
     if running.first_run:
         window = webview.create_window(WINDOW_TITLE, html=render_setup_page(running.url), js_api=api, maximized=True)
     else:
         window = webview.create_window(WINDOW_TITLE, running.url, js_api=api, maximized=True)
     window_ref.append(window)
+    override_installed = threading.Event()
+
+    def on_loaded() -> None:
+        if override_installed.is_set():
+            return
+        override_installed.set()
+        try:
+            install_print_override(window)
+        except Exception:
+            log.exception("could not install print override")
+
+    window.events.loaded += on_loaded
     webview.start(gui="edgechromium", private_mode=False, storage_path=str(running.paths.data / "webview"),
-                  menu=build_menu(window_ref, running, settings))
+                  menu=build_menu(window_ref, running, print_api))
 
 
 def _run_fallback(running: Running) -> None:
@@ -221,7 +253,7 @@ def _run_fallback(running: Running) -> None:
         open_browser()
 
     if running.first_run:
-        api = LauncherApi(running)
+        api = SetupApi(running.php, running.paths, running.db.port, running.secrets)
         password, confirm = tk.StringVar(), tk.StringVar()
         error = tk.StringVar()
         ttk.Label(frame, text=messages.SETUP_TITLE, font=("Segoe UI", 12, "bold")).pack(anchor="e")
