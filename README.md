@@ -1,3 +1,27 @@
+# OSPOS Portable — Windows desktop cashier
+
+**[⬇ Download OSPOS-Portable for Windows](https://github.com/AmaarElgerzawy/opensourcepos-portable/releases/latest)**
+
+1. Download `OSPOS-Portable-<version>.zip` from the latest release.
+2. Extract it to any folder (a USB stick works too).
+3. Double-click `OSPOS.exe`.
+
+Nothing to install: PHP and MariaDB ship inside the folder and run offline.
+Windows 10/11 x64. If SmartScreen warns, choose **More info → Run anyway**.
+All data lives in the `data` folder next to `OSPOS.exe`. Back it up from the
+**نسخة احتياطية** menu. To update, extract the new version into a new folder
+and move the old `data` folder into it.
+
+<div dir="rtl">
+
+**بالعربي:** نزّل ملف `OSPOS-Portable-<version>.zip` من آخر إصدار، وفكّه في أي فولدر، وافتح `OSPOS.exe`. مش محتاج تسطّب أي حاجة ولا إنترنت.
+
+</div>
+
+Build from source: `desktop/build/build.py` (see `desktop/README-AR.txt` and `desktop/SMOKE-TEST.md`).
+
+---
+
 <p align="center"><img src="https://raw.githubusercontent.com/opensourcepos/opensourcepos/master/branding/emblem.svg" alt="Open Source Point of Sale Logo" width="auto" height="200"></p>
 <h3 align="center">Open Source Point of Sale</h3>
 
