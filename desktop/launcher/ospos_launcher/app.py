@@ -25,6 +25,7 @@ from ospos_launcher.winapi import (
     SingleInstance,
     bring_existing_window_to_front,
     instance_name,
+    remove_download_marks,
     message_box,
     webview2_available,
 )
@@ -334,6 +335,9 @@ def run() -> int:
             return 0
         paths.ensure_data_dirs()
         _configure_logging(paths)
+        unblocked = remove_download_marks(root)
+        if unblocked:
+            log.info("removed download marks from %d files", unblocked)
         deps = Deps()
         job = JobObject()
         try:
@@ -344,9 +348,14 @@ def run() -> int:
             return 1
         try:
             settings = DesktopSettings.load(paths.settings_file)
+            window_opened = False
             if webview2_available():
-                _run_window(running, settings)
-            else:
+                try:
+                    _run_window(running, settings)
+                    window_opened = True
+                except Exception:
+                    log.exception("desktop window failed, falling back to the browser")
+            if not window_opened:
                 _run_fallback(running)
         finally:
             shutdown(running, deps)

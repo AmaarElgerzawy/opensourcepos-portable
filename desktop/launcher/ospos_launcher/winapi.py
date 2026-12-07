@@ -1,10 +1,14 @@
 import ctypes
 import winreg
 import hashlib
+import logging
+import os
 import subprocess
 from ctypes import wintypes
 from pathlib import Path
 from types import TracebackType
+
+log = logging.getLogger(__name__)
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -172,3 +176,27 @@ def webview2_available() -> bool:
         if version and str(version) != "0.0.0.0":
             return True
     return False
+
+
+DOWNLOAD_MARK = ":Zone.Identifier"
+SHIPPED_TOP_LEVEL = ("OSPOS.exe", "_internal", "runtime", "ospos")
+
+
+def remove_download_marks(root: Path) -> int:
+    """Strip the internet-zone mark Windows adds when a downloaded zip is extracted.
+
+    .NET Framework refuses to load marked DLLs, so pythonnet fails before any window opens.
+    """
+    removed = 0
+    for name in SHIPPED_TOP_LEVEL:
+        top = root / name
+        files = [top] if top.is_file() else (path for path in top.rglob("*") if path.is_file())
+        for file in files:
+            try:
+                os.remove(str(file) + DOWNLOAD_MARK)
+                removed += 1
+            except FileNotFoundError:
+                pass
+            except OSError:
+                log.warning("could not remove download mark from %s", file)
+    return removed

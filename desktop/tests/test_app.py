@@ -264,3 +264,46 @@ def test_fallback_uploads_are_synced_into_data_before_close_backup(paths: AppPat
     deps.auto_backup = lambda db, p, reason: seen.append((paths.uploads / "item_pics" / "new.png").exists())
     app.shutdown(running, deps)
     assert seen == [True]
+
+
+REAL_STARTUP = app.startup
+
+
+def _fake_running(paths: AppPaths) -> app.Running:
+    return REAL_STARTUP(paths, None, APP_VERSION, _deps(Recorder(), initialized=True))
+
+
+def test_run_unblocks_downloaded_files_before_starting(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(app, "resolve_root", lambda: tmp_path)
+    monkeypatch.setattr(app, "read_app_version", lambda paths: APP_VERSION)
+    monkeypatch.setattr(app, "remove_download_marks", lambda root: order.append("unblock") or 0)
+
+    def failing_startup(*args: object, **kwargs: object) -> None:
+        order.append("startup")
+        raise MigrationError("stop here")
+
+    monkeypatch.setattr(app, "startup", failing_startup)
+    monkeypatch.setattr(app, "message_box", lambda text, title="OSPOS": None)
+    app.run()
+    assert order == ["unblock", "startup"]
+
+
+def test_run_falls_back_to_browser_when_window_cannot_open(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    used: list[str] = []
+    paths = AppPaths.from_root(tmp_path)
+    paths.ensure_data_dirs()
+    monkeypatch.setattr(app, "resolve_root", lambda: tmp_path)
+    monkeypatch.setattr(app, "read_app_version", lambda p: APP_VERSION)
+    monkeypatch.setattr(app, "startup", lambda *a, **k: _fake_running(paths))
+    monkeypatch.setattr(app, "shutdown", lambda running, deps=None: used.append("shutdown"))
+    monkeypatch.setattr(app, "webview2_available", lambda: True)
+    monkeypatch.setattr(app, "message_box", lambda text, title="OSPOS": used.append("box:" + text[:40]))
+
+    def broken_window(*args: object) -> None:
+        raise RuntimeError("Failed to resolve Python.Runtime.Loader.Initialize")
+
+    monkeypatch.setattr(app, "_run_window", broken_window)
+    monkeypatch.setattr(app, "_run_fallback", lambda running: used.append("fallback"))
+    assert app.run() == 0
+    assert used == ["fallback", "shutdown"]

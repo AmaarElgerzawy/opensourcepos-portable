@@ -62,3 +62,20 @@ def test_short_path_of_arabic_dir_points_to_same_dir(tmp_path: Path) -> None:
     arabic.mkdir()
     (arabic / "marker.txt").write_text("x", encoding="utf-8")
     assert (Path(short_path(arabic)) / "marker.txt").exists()
+
+
+def test_remove_download_marks_unblocks_shipped_files(tmp_path: Path) -> None:
+    from ospos_launcher.winapi import remove_download_marks
+
+    dll = tmp_path / "_internal" / "pythonnet" / "runtime" / "Python.Runtime.dll"
+    dll.parent.mkdir(parents=True)
+    dll.write_bytes(b"MZ")
+    (tmp_path / "OSPOS.exe").write_bytes(b"MZ")
+    for file in (dll, tmp_path / "OSPOS.exe"):
+        with open(str(file) + ":Zone.Identifier", "w", encoding="ascii") as mark:
+            mark.write("[ZoneTransfer]\nZoneId=3\n")
+    assert remove_download_marks(tmp_path) == 2
+    assert dll.read_bytes() == b"MZ"
+    for file in (dll, tmp_path / "OSPOS.exe"):
+        assert not Path(str(file) + ":Zone.Identifier").exists()
+    assert remove_download_marks(tmp_path) == 0
